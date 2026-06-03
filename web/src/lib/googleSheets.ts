@@ -36,9 +36,12 @@ export function getSheetClient() {
   return { sheets, sheetId };
 }
 
-// Deterministic ID derived from content — stable across reads without storing in the sheet
-export function stableId(title: string, content: string, scheduledAt: string): string {
-  const str = `${title}||${content}||${scheduledAt}`;
+// Deterministic ID derived from content — stable across reads without storing in the sheet.
+// Platform is part of the key so otherwise-identical rows that target different
+// platforms (e.g. the same post queued separately for mastodon and instagram)
+// get distinct IDs and can't collide in find/move/delete operations.
+export function stableId(platform: string, title: string, content: string, scheduledAt: string): string {
+  const str = `${platform}||${title}||${content}||${scheduledAt}`;
   let h = 0;
   for (let i = 0; i < str.length; i++) {
     h = Math.imul(31, h) + str.charCodeAt(i) | 0;
@@ -272,7 +275,7 @@ export async function pullPostsFromSheet() {
     .map((row) => {
       const scheduledAt = coerceScheduledAt(row[4]);
       return {
-        id: stableId(String(row[1] ?? ""), String(row[2] ?? ""), scheduledAt),
+        id: stableId(String(row[0] ?? ""), String(row[1] ?? ""), String(row[2] ?? ""), scheduledAt),
         title: String(row[1] ?? ""),
         content: String(row[2] ?? ""),
         media: String(row[3] ?? ""),
@@ -347,7 +350,7 @@ export async function updateRowInPendingSheet(
   const idx = rows.findIndex(
     (row) =>
       row[1] &&
-      stableId(String(row[1] ?? ""), String(row[2] ?? ""), coerceScheduledAt(row[4])) === id
+      stableId(String(row[0] ?? ""), String(row[1] ?? ""), String(row[2] ?? ""), coerceScheduledAt(row[4])) === id
   );
   if (idx === -1) return false;
 
@@ -415,7 +418,7 @@ export async function deletePendingRow(id: string): Promise<boolean> {
   const idx = rows.findIndex(
     (row) =>
       row[1] &&
-      stableId(String(row[1] ?? ""), String(row[2] ?? ""), coerceScheduledAt(row[4])) === id
+      stableId(String(row[0] ?? ""), String(row[1] ?? ""), String(row[2] ?? ""), coerceScheduledAt(row[4])) === id
   );
   if (idx === -1) return false;
 

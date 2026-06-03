@@ -46,7 +46,7 @@ export async function loadPosts(): Promise<Post[]> {
 
 export async function addPost(post: Omit<Post, "id">): Promise<Post> {
   const rows = await pullPostsFromSheet();
-  const id = stableId(post.title, post.content, post.scheduledAt);
+  const id = stableId((post.platforms || []).join(", "), post.title, post.content, post.scheduledAt);
   await pushPostsToSheet([...rows, post]);
   return { ...post, id };
 }

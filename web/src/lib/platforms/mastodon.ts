@@ -41,6 +41,15 @@ export async function postToMastodon(
   const { accessToken, apiBaseUrl } = settings.mastodon;
   if (!accessToken) return { success: false, error: "Mastodon token not configured. Go to Settings to add it." };
 
+  // Mastodon's default character limit is 500 (configurable per instance).
+  // Truncate rather than letting the API reject the whole post with a 422 —
+  // matches the Python poster's behaviour.
+  const MASTODON_LIMIT = 500;
+  if (text.length > MASTODON_LIMIT) {
+    console.warn(`[mastodon] text truncated from ${text.length} to ${MASTODON_LIMIT} chars`);
+    text = text.slice(0, MASTODON_LIMIT - 3) + "...";
+  }
+
   const body: Record<string, unknown> = { status: text };
   const mediaIds: string[] = [];
 
