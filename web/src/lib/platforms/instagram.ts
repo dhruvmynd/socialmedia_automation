@@ -1,4 +1,4 @@
-import { loadSettings } from "@/lib/settings";
+import { loadSettings, DEFAULT_INSTAGRAM_ACCOUNT, type InstagramAccountKey } from "@/lib/settings";
 
 const GRAPH = "https://graph.facebook.com/v19.0";
 
@@ -47,12 +47,20 @@ export async function postToInstagram(
   text: string,
   imageUrl?: string,
   videoUrl?: string,
-  extraImages: string[] = []
+  extraImages: string[] = [],
+  account: InstagramAccountKey = DEFAULT_INSTAGRAM_ACCOUNT
 ): Promise<{ success: boolean; id?: string; error?: string }> {
-  const settings = loadSettings();
-  const { accessToken, accountId } = settings.instagram;
-  if (!accessToken) return { success: false, error: "Instagram token not configured. Go to Settings to add it." };
-  if (!accountId) return { success: false, error: "Instagram account ID not configured. Go to Settings to add it." };
+  const settings = loadSettings(account);
+  const { accessToken, accountId, label } = settings.instagram;
+  // Named in the error so a missing lab credential can't be mistaken for a
+  // broken personal one — they're separate tokens with separate failure modes.
+  if (!accessToken) {
+    return { success: false, error: `Instagram token for "${account}" (${label}) not configured. Add INSTAGRAM_METACREATION_ACCESS_TOKEN (or check Settings).` };
+  }
+  if (!accountId) {
+    return { success: false, error: `Instagram account ID for "${account}" (${label}) not configured. Add INSTAGRAM_METACREATION_ACCOUNT_ID (or check Settings).` };
+  }
+  console.log(`[instagram] publishing to ${account} (${label}) account_id=${accountId}`);
 
   extraImages = extraImages.filter(Boolean).map(toMetaSafeImageUrl);
   if (imageUrl) imageUrl = toMetaSafeImageUrl(imageUrl);

@@ -20,24 +20,50 @@ export async function GET(req: NextRequest) {
 
   const results: Record<string, string> = {};
 
-  // Refresh Instagram long-lived token (expires every 60 days, refresh keeps it alive)
-  const igToken = process.env.INSTAGRAM_ACCESS_TOKEN;
-  const igAppId = process.env.INSTAGRAM_APP_ID || appId;
-  const igAppSecret = process.env.INSTAGRAM_APP_SECRET || appSecret;
-  if (igToken && igAppId && igAppSecret) {
+  // Refresh Instagram long-lived tokens (expire every 60 days; the exchange
+  // keeps them alive). Each account is a separate credential under a
+  // potentially different Meta app, so each refreshes independently — one
+  // failing must not stop the other.
+  const igAccounts: { name: string; envKey: string; token?: string; appId?: string; appSecret?: string }[] = [
+    {
+      name: "instagram",
+      envKey: "INSTAGRAM_ACCESS_TOKEN",
+      token: process.env.INSTAGRAM_ACCESS_TOKEN,
+      appId: process.env.INSTAGRAM_APP_ID || appId,
+      appSecret: process.env.INSTAGRAM_APP_SECRET || appSecret,
+    },
+    {
+      name: "instagram_metacreation",
+      envKey: "INSTAGRAM_METACREATION_ACCESS_TOKEN",
+      token: process.env.INSTAGRAM_METACREATION_ACCESS_TOKEN,
+      // Falls back to the main app only if the lab account lives under it.
+      appId: process.env.INSTAGRAM_METACREATION_APP_ID || process.env.INSTAGRAM_APP_ID || appId,
+      appSecret: process.env.INSTAGRAM_METACREATION_APP_SECRET || process.env.INSTAGRAM_APP_SECRET || appSecret,
+    },
+  ];
+
+  for (const acct of igAccounts) {
+    if (!acct.token) {
+      results[acct.name] = "skipped (not configured)";
+      continue;
+    }
+    if (!acct.appId || !acct.appSecret) {
+      results[acct.name] = "skipped (no app id/secret)";
+      continue;
+    }
     try {
       const resp = await fetch(
-        `${GRAPH}/oauth/access_token?grant_type=fb_exchange_token&client_id=${igAppId}&client_secret=${igAppSecret}&fb_exchange_token=${igToken}`
+        `${GRAPH}/oauth/access_token?grant_type=fb_exchange_token&client_id=${acct.appId}&client_secret=${acct.appSecret}&fb_exchange_token=${acct.token}`
       );
       if (resp.ok) {
         const { access_token } = await resp.json();
-        await updateVercelEnv(vercelToken, vercelProjectId, "INSTAGRAM_ACCESS_TOKEN", access_token);
-        results.instagram = "refreshed";
+        await updateVercelEnv(vercelToken, vercelProjectId, acct.envKey, access_token);
+        results[acct.name] = "refreshed";
       } else {
-        results.instagram = `failed: ${await resp.text()}`;
+        results[acct.name] = `failed: ${await resp.text()}`;
       }
     } catch (e) {
-      results.instagram = `error: ${e instanceof Error ? e.message : "unknown"}`;
+      results[acct.name] = `error: ${e instanceof Error ? e.message : "unknown"}`;
     }
   }
 

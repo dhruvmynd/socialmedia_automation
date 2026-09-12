@@ -8,6 +8,9 @@ export interface Post {
   scheduledAt: string;
   ready: boolean;
   platforms: string[];
+  /** Raw Account cell. Only Instagram consumes it; blank means the default
+   *  (philippe), which is what every pre-Account row resolves to. */
+  account?: string;
   posted: boolean;
   postedAt?: string;
   error?: string;
@@ -24,6 +27,7 @@ export async function loadPosts(): Promise<Post[]> {
     scheduledAt: r.scheduledAt,
     ready: r.ready,
     platforms: r.platforms,
+    account: r.account,
     posted: false,
     error: r.error,
   }));
@@ -36,6 +40,7 @@ export async function loadPosts(): Promise<Post[]> {
     scheduledAt: r.scheduledAt,
     ready: true,
     platforms: r.platforms,
+    account: r.account,
     posted: true,
     postedAt: r.postedAt,
     error: r.error,
@@ -46,7 +51,7 @@ export async function loadPosts(): Promise<Post[]> {
 
 export async function addPost(post: Omit<Post, "id">): Promise<Post> {
   const rows = await pullPostsFromSheet();
-  const id = stableId((post.platforms || []).join(", "), post.title, post.content, post.scheduledAt);
+  const id = stableId((post.platforms || []).join(", "), post.title, post.content, post.scheduledAt, post.account ?? "");
   await pushPostsToSheet([...rows, post]);
   return { ...post, id };
 }
@@ -91,6 +96,7 @@ export async function moveToPosted(id: string, postedAt: string, error?: string)
     content: post.content,
     media: post.media,
     platforms: post.platforms,
+    account: post.account,
     scheduledAt: post.scheduledAt,
     postedAt,
     error,

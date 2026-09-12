@@ -1,14 +1,15 @@
 import { google } from "googleapis";
+import { INSTAGRAM_ACCOUNTS } from "@/lib/settings";
 
 const SCOPES = ["https://www.googleapis.com/auth/spreadsheets"];
 
 const PENDING_HEADERS = [
-  "Platform", "Title (internal)", "Content", "Media", "Scheduled At", "Ready", "Error"
+  "Platform", "Account", "Title (internal)", "Content", "Media", "Scheduled At", "Ready", "Error"
 ];
 
 const POSTED_HEADERS = [
   "ID", "Title", "Content", "Media",
-  "Platforms", "Scheduled At", "Posted At", "Error"
+  "Platforms", "Account", "Scheduled At", "Posted At", "Error"
 ];
 
 const POSTED_TAB = "Posted";
@@ -40,8 +41,11 @@ export function getSheetClient() {
 // Platform is part of the key so otherwise-identical rows that target different
 // platforms (e.g. the same post queued separately for mastodon and instagram)
 // get distinct IDs and can't collide in find/move/delete operations.
-export function stableId(platform: string, title: string, content: string, scheduledAt: string): string {
-  const str = `${platform}||${title}||${content}||${scheduledAt}`;
+// Account is in the key for the same reason: the same post scheduled to both
+// Instagram accounts is two distinct rows that must stay independently
+// findable for move/delete, otherwise publishing one silently consumes the other.
+export function stableId(platform: string, title: string, content: string, scheduledAt: string, account = ""): string {
+  const str = `${platform}||${account}||${title}||${content}||${scheduledAt}`;
   let h = 0;
   for (let i = 0; i < str.length; i++) {
     h = Math.imul(31, h) + str.charCodeAt(i) | 0;
@@ -85,19 +89,55 @@ async function setColumnToPlainText(sheetGid: number, columnIndex: number) {
   });
 }
 
+
+/** Put a real dropdown on the Account column so the account is picked, never
+ *  typed. Free text here is the dangerous case: a typo that resolves to the
+ *  wrong account publishes to the wrong Instagram, and the Instagram API has
+ *  no delete. `showCustomUi` gives the chip-style picker; `strict: false`
+ *  keeps a pre-existing odd value visible (flagged) instead of silently
+ *  dropping it, and the publish path rejects unknown values anyway. */
+async function ensureAccountDropdown(sheetGid: number, columnIndex: number) {
+  const { sheets, sheetId } = getSheetClient();
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId: sheetId,
+    requestBody: {
+      requests: [{
+        setDataValidation: {
+          range: {
+            sheetId: sheetGid,
+            startRowIndex: 1, // skip header
+            startColumnIndex: columnIndex,
+            endColumnIndex: columnIndex + 1,
+          },
+          rule: {
+            condition: {
+              type: "ONE_OF_LIST",
+              values: INSTAGRAM_ACCOUNTS.map((a) => ({ userEnteredValue: a })),
+            },
+            showCustomUi: true,
+            strict: false,
+            inputMessage: "Instagram account to publish to. Blank = philippe.",
+          },
+        },
+      }],
+    },
+  });
+}
+
 // Per-process flag so the (idempotent) plain-text column migration only runs
 // once per warm function instance — avoids hammering the Sheets API on every
 // cron tick while still healing pre-existing sheets that were created before
 // the format fix landed.
 let pendingTextFormatApplied = false;
 let postedTextFormatApplied = false;
+let accountDropdownApplied = false;
 
 async function ensurePendingHeaders() {
   const { sheets, sheetId } = getSheetClient();
   const { title: sheetName, sheetId: sheetGid } = await getFirstSheet();
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
-    range: `'${sheetName}'!A1:G1`,
+    range: `'${sheetName}'!A1:H1`,
   });
   const existingHeaders = res.data.values?.[0] || [];
   if (existingHeaders.length === 0 || existingHeaders[0] !== PENDING_HEADERS[0]) {
@@ -109,9 +149,14 @@ async function ensurePendingHeaders() {
     });
   }
   if (!pendingTextFormatApplied) {
-    // Scheduled At is column E (index 4)
-    await setColumnToPlainText(sheetGid, 4);
+    // Scheduled At is column F (index 5) now that Account occupies B
+    await setColumnToPlainText(sheetGid, 5);
     pendingTextFormatApplied = true;
+  }
+  if (!accountDropdownApplied) {
+    // Account is column B (index 1)
+    await ensureAccountDropdown(sheetGid, 1);
+    accountDropdownApplied = true;
   }
 }
 
@@ -130,7 +175,7 @@ async function ensurePostedHeaders() {
 
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
-    range: `'${POSTED_TAB}'!A1:H1`,
+    range: `'${POSTED_TAB}'!A1:I1`,
   });
   const existingHeaders = res.data.values?.[0] || [];
   if (existingHeaders.length === 0 || existingHeaders[0] !== "ID") {
@@ -142,9 +187,9 @@ async function ensurePostedHeaders() {
     });
   }
   if (!postedTextFormatApplied && sheetGid != null) {
-    // Scheduled At is column F (index 5), Posted At is column G (index 6)
-    await setColumnToPlainText(sheetGid, 5);
+    // Scheduled At is column G (index 6), Posted At is column H (index 7)
     await setColumnToPlainText(sheetGid, 6);
+    await setColumnToPlainText(sheetGid, 7);
     postedTextFormatApplied = true;
   }
 }
@@ -264,21 +309,23 @@ export async function pullPostsFromSheet() {
   // coerce back to ISO via coerceScheduledAt.
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
-    range: `'${sheetName}'!A2:G`,
+    range: `'${sheetName}'!A2:H`,
     valueRenderOption: "UNFORMATTED_VALUE",
   });
 
   const rows = res.data.values || [];
 
   return rows
-    .filter((row) => row[1]) // must have a title
+    .filter((row) => row[2]) // must have a title (now column C)
     .map((row) => {
-      const scheduledAt = coerceScheduledAt(row[4]);
+      const scheduledAt = coerceScheduledAt(row[5]);
+      const account = String(row[1] ?? "").trim();
       return {
-        id: stableId(String(row[0] ?? ""), String(row[1] ?? ""), String(row[2] ?? ""), scheduledAt),
-        title: String(row[1] ?? ""),
-        content: String(row[2] ?? ""),
-        media: String(row[3] ?? ""),
+        id: stableId(String(row[0] ?? ""), String(row[2] ?? ""), String(row[3] ?? ""), scheduledAt, account),
+        title: String(row[2] ?? ""),
+        content: String(row[3] ?? ""),
+        media: String(row[4] ?? ""),
+        account,
         platforms: row[0]
           ? String(row[0])
               .split(",")
@@ -286,14 +333,14 @@ export async function pullPostsFromSheet() {
               .filter(Boolean)
           : [],
         scheduledAt,
-        ready: parseReady(row[5]),
-        error: row[6] ? String(row[6]) : undefined,
+        ready: parseReady(row[6]),
+        error: row[7] ? String(row[7]) : undefined,
       };
     });
 }
 
 export async function pushPostsToSheet(posts: {
-  title?: string; content?: string; media?: string;
+  title?: string; content?: string; media?: string; account?: string;
   platforms?: string[]; scheduledAt?: string; ready: boolean; error?: string;
 }[]) {
   const { sheets, sheetId } = getSheetClient();
@@ -302,6 +349,7 @@ export async function pushPostsToSheet(posts: {
 
   const rows = posts.map((p) => [
     (p.platforms || []).join(", "),
+    p.account || "",
     p.title || "",
     p.content || "",
     p.media || "",
@@ -312,7 +360,7 @@ export async function pushPostsToSheet(posts: {
 
   await sheets.spreadsheets.values.clear({
     spreadsheetId: sheetId,
-    range: `'${sheetName}'!A2:G`,
+    range: `'${sheetName}'!A2:H`,
   });
 
   if (rows.length > 0) {
@@ -333,7 +381,7 @@ export async function pushPostsToSheet(posts: {
 export async function updateRowInPendingSheet(
   id: string,
   updates: Partial<{
-    title: string; content: string; media: string;
+    title: string; content: string; media: string; account: string;
     platforms: string[]; scheduledAt: string; ready: boolean; error: string;
   }>
 ): Promise<boolean> {
@@ -343,22 +391,22 @@ export async function updateRowInPendingSheet(
 
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
-    range: `'${sheetName}'!A2:G`,
+    range: `'${sheetName}'!A2:H`,
     valueRenderOption: "UNFORMATTED_VALUE",
   });
   const rows = res.data.values || [];
   const idx = rows.findIndex(
     (row) =>
-      row[1] &&
-      stableId(String(row[0] ?? ""), String(row[1] ?? ""), String(row[2] ?? ""), coerceScheduledAt(row[4])) === id
+      row[2] &&
+      stableId(String(row[0] ?? ""), String(row[2] ?? ""), String(row[3] ?? ""), coerceScheduledAt(row[5]), String(row[1] ?? "").trim()) === id
   );
   if (idx === -1) return false;
 
   const sheetRow = idx + 2;
-  const colLetters = ["A", "B", "C", "D", "E", "F", "G"] as const;
-  // New layout: A=Platform, B=Title, C=Content, D=Media, E=Scheduled At, F=Ready, G=Error
+  const colLetters = ["A", "B", "C", "D", "E", "F", "G", "H"] as const;
+  // Layout: A=Platform, B=Account, C=Title, D=Content, E=Media, F=Scheduled At, G=Ready, H=Error
   const colMap: Record<string, number> = {
-    platforms: 0, title: 1, content: 2, media: 3, scheduledAt: 4, ready: 5, error: 6,
+    platforms: 0, account: 1, title: 2, content: 3, media: 4, scheduledAt: 5, ready: 6, error: 7,
   };
 
   // Only touch the cells the caller explicitly named, so we never rewrite
@@ -411,14 +459,14 @@ export async function deletePendingRow(id: string): Promise<boolean> {
 
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
-    range: `'${sheetName}'!A2:G`,
+    range: `'${sheetName}'!A2:H`,
     valueRenderOption: "UNFORMATTED_VALUE",
   });
   const rows = res.data.values || [];
   const idx = rows.findIndex(
     (row) =>
-      row[1] &&
-      stableId(String(row[0] ?? ""), String(row[1] ?? ""), String(row[2] ?? ""), coerceScheduledAt(row[4])) === id
+      row[2] &&
+      stableId(String(row[0] ?? ""), String(row[2] ?? ""), String(row[3] ?? ""), coerceScheduledAt(row[5]), String(row[1] ?? "").trim()) === id
   );
   if (idx === -1) return false;
 
@@ -441,7 +489,7 @@ export async function deletePendingRow(id: string): Promise<boolean> {
 }
 
 export async function addToPostedSheet(post: {
-  id: string; title: string; content: string; media: string;
+  id: string; title: string; content: string; media: string; account?: string;
   platforms: string[]; scheduledAt: string; postedAt: string; error?: string;
 }) {
   const { sheets, sheetId } = getSheetClient();
@@ -459,6 +507,7 @@ export async function addToPostedSheet(post: {
         post.content,
         post.media || "",
         (post.platforms || []).join(", "),
+        post.account || "",
         formatInSheetTz(post.scheduledAt || ""),
         formatInSheetTz(post.postedAt),
         post.error || "",
@@ -473,7 +522,7 @@ export async function loadPostedPosts() {
 
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
-    range: `'${POSTED_TAB}'!A2:H`,
+    range: `'${POSTED_TAB}'!A2:I`,
     valueRenderOption: "UNFORMATTED_VALUE",
   });
 
@@ -492,21 +541,22 @@ export async function loadPostedPosts() {
             .map((s: string) => s.trim().toLowerCase())
             .filter(Boolean)
         : [],
-      scheduledAt: coerceScheduledAt(row[5]),
-      postedAt: coerceScheduledAt(row[6]),
-      error: row[7] ? String(row[7]) : undefined,
+      account: String(row[5] ?? "").trim(),
+      scheduledAt: coerceScheduledAt(row[6]),
+      postedAt: coerceScheduledAt(row[7]),
+      error: row[8] ? String(row[8]) : undefined,
     }));
 }
 
 export async function removeFromPostedSheet(id: string): Promise<{
-  id: string; title: string; content: string; media: string;
+  id: string; title: string; content: string; media: string; account: string;
   platforms: string[]; scheduledAt: string; error?: string;
 } | null> {
   const { sheets, sheetId } = getSheetClient();
 
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
-    range: `'${POSTED_TAB}'!A2:H`,
+    range: `'${POSTED_TAB}'!A2:I`,
     valueRenderOption: "UNFORMATTED_VALUE",
   });
 
@@ -526,8 +576,9 @@ export async function removeFromPostedSheet(id: string): Promise<{
           .map((s: string) => s.trim().toLowerCase())
           .filter(Boolean)
       : [],
-    scheduledAt: coerceScheduledAt(row[5]),
-    error: row[7] ? String(row[7]) : undefined,
+    account: String(row[5] ?? "").trim(),
+    scheduledAt: coerceScheduledAt(row[6]),
+    error: row[8] ? String(row[8]) : undefined,
   };
 
   const meta = await sheets.spreadsheets.get({ spreadsheetId: sheetId, fields: "sheets.properties" });

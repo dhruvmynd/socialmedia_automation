@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { loadPosts, moveToPosted } from "@/lib/posts";
 import { validateSession } from "@/lib/auth";
 import { resolveMedia, moveMediaToPosted } from "@/lib/googleDrive";
-import { PLATFORMS, postOnePlatform, resolvePlatform } from "@/lib/platforms/dispatch";
+import { PLATFORMS, postOnePlatform, resolvePlatform, resolveAccountForRow } from "@/lib/platforms/dispatch";
 
 const ALL_PLATFORMS = Object.keys(PLATFORMS);
 
@@ -29,6 +29,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const targets = post.platforms && post.platforms.length > 0 ? post.platforms : ALL_PLATFORMS;
 
+  // Which Instagram account this row publishes to. Bails before any network
+  // call if the Account cell is unrecognized — a wrong-account post can't be
+  // deleted via the Instagram API.
+  const { account, error: accountError } = resolveAccountForRow(post.account, targets);
+  if (accountError) {
+    console.error(`[publish] post ${id}: ${accountError}`);
+    return NextResponse.json({ error: accountError }, { status: 400 });
+  }
+
   const results: Record<string, { success: boolean; url?: string; id?: string; error?: string }> = {};
 
   for (const rawPlatform of targets) {
@@ -43,7 +52,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       continue;
     }
     try {
-      results[platform] = await postOnePlatform(text, image, video, images, config);
+      results[platform] = await postOnePlatform(text, image, video, images, config, account);
     } catch (e) {
       const msg = e instanceof Error ? `${e.message}` : String(e);
       console.error(`[publish] ${platform} threw:`, e);

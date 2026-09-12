@@ -13,6 +13,7 @@ interface Post {
   scheduledAt: string;
   ready: boolean;
   platforms: string[];
+  account?: string;
   posted: boolean;
   postedAt?: string;
 }
@@ -25,6 +26,13 @@ interface Platform {
 }
 
 const ALL_PLATFORMS = ["mastodon", "linkedin", "facebook", "instagram"];
+
+/** Instagram is the only platform with two destinations. Keep these keys in
+ *  sync with INSTAGRAM_ACCOUNTS in lib/settings.ts. */
+const INSTAGRAM_ACCOUNT_OPTIONS = [
+  { key: "philippe", label: "Philippe", handle: "@pass_phil" },
+  { key: "metacreation", label: "Metacreation", handle: "@metacreationlab" },
+];
 
 /** Canonical display timezone — matches SHEET_TZ on the server so what you
  *  see here is exactly what the cron will fire on, regardless of where the
@@ -537,6 +545,7 @@ function PostFormModal({
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>(
     post?.platforms || []
   );
+  const [account, setAccount] = useState<string>(post?.account || "philippe");
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
 
@@ -581,6 +590,7 @@ function PostFormModal({
       scheduledAt: scheduledISO,
       ready,
       platforms: selectedPlatforms,
+      account,
     });
   }
 
@@ -756,6 +766,32 @@ function PostFormModal({
               </p>
             )}
           </div>
+
+          {/* Instagram account — only platform with more than one destination */}
+          {(selectedPlatforms.length === 0 || selectedPlatforms.includes("instagram")) && (
+            <div>
+              <label className="block text-sm font-medium text-gray-400 mb-1.5">
+                Instagram account
+              </label>
+              <div className="flex gap-2">
+                {INSTAGRAM_ACCOUNT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setAccount(opt.key)}
+                    className={`px-4 py-2 rounded-lg text-sm border transition-colors ${
+                      account === opt.key
+                        ? "bg-pink-600/20 text-pink-400 border-pink-600"
+                        : "bg-gray-800 text-gray-500 border-gray-700 hover:border-gray-500"
+                    }`}
+                  >
+                    {opt.label}
+                    <span className="block text-xs opacity-70">{opt.handle}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Schedule & Ready */}
           <div className="flex gap-4 items-end">

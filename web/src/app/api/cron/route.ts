@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { loadPosts, moveToPosted, updatePostFields } from "@/lib/posts";
 import { resolveMedia, moveMediaToPosted } from "@/lib/googleDrive";
-import { PLATFORMS, postOnePlatform, resolvePlatform } from "@/lib/platforms/dispatch";
+import { PLATFORMS, postOnePlatform, resolvePlatform, resolveAccountForRow } from "@/lib/platforms/dispatch";
 
 const ALL_PLATFORMS = Object.keys(PLATFORMS);
 
@@ -47,7 +47,23 @@ export async function GET(req: NextRequest) {
     const { image, images, video } = await resolveMedia(post.media, baseUrl);
     const targets = post.platforms && post.platforms.length > 0 ? post.platforms : ALL_PLATFORMS;
 
+    // Which Instagram account this row publishes to. Bails before any network
+    // call if the Account cell is unrecognized — a wrong-account post can't be
+    // deleted via the Instagram API.
+    const { account, error: accountError } = resolveAccountForRow(post.account, targets);
+
     const results: Record<string, { success: boolean; error?: string }> = {};
+
+    if (accountError) {
+      // Nothing published. Log it to the sheet and untick Ready so the cron
+      // stops retrying a row only a human can fix.
+      console.error(`[cron] post ${post.id}: ${accountError}`);
+      if (post.error !== accountError || post.ready) {
+        await updatePostFields(post.id, { error: accountError, ready: false });
+      }
+      allResults[post.id] = { account: { success: false, error: accountError } };
+      continue;
+    }
 
     for (const rawPlatform of targets) {
       const platform = resolvePlatform(rawPlatform);
@@ -61,7 +77,7 @@ export async function GET(req: NextRequest) {
         continue;
       }
       try {
-        results[platform] = await postOnePlatform(text, image, video, images, config);
+        results[platform] = await postOnePlatform(text, image, video, images, config, account);
       } catch (e) {
         const msg = e instanceof Error ? `${e.message}` : String(e);
         console.error(`[cron] ${platform} threw:`, e);

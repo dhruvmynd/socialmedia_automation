@@ -2,6 +2,7 @@ import { postToMastodon } from "./mastodon";
 import { postToLinkedIn } from "./linkedin";
 import { postToFacebook } from "./facebook";
 import { postToInstagram } from "./instagram";
+import { DEFAULT_INSTAGRAM_ACCOUNT, INSTAGRAM_ACCOUNTS, resolveInstagramAccount, type InstagramAccountKey } from "@/lib/settings";
 
 export type PostResult = {
   success: boolean;
@@ -14,7 +15,10 @@ type PostFn = (
   text: string,
   imageUrl?: string,
   videoUrl?: string,
-  extraImages?: string[]
+  extraImages?: string[],
+  /** Only Instagram reads this — every other platform has one fixed account
+   *  and ignores the spreadsheet's Account column. */
+  account?: InstagramAccountKey
 ) => Promise<PostResult>;
 
 type PlatformConfig = {
@@ -63,7 +67,8 @@ export async function postOnePlatform(
   image: string | undefined,
   video: string | undefined,
   extraImages: string[],
-  config: PlatformConfig
+  config: PlatformConfig,
+  account: InstagramAccountKey = DEFAULT_INSTAGRAM_ACCOUNT
 ): Promise<PostResult> {
   const { fn: postFn, supportsMixedMedia } = config;
   const hasVideo = !!video;
@@ -71,12 +76,12 @@ export async function postOnePlatform(
 
   // Single media kind, text-only, or platform handles mixed natively → one call.
   if (!hasVideo || !hasImages || supportsMixedMedia) {
-    return postFn(text, image, video, extraImages);
+    return postFn(text, image, video, extraImages, account);
   }
 
   // Mixed media on a platform that doesn't compose them natively — two posts.
-  const videoRes = await postFn(text, undefined, video, []);
-  const imageRes = await postFn(text, image, undefined, extraImages);
+  const videoRes = await postFn(text, undefined, video, [], account);
+  const imageRes = await postFn(text, image, undefined, extraImages, account);
 
   const ids = [videoRes.id, imageRes.id].filter(Boolean).join(", ");
   const errors = [
@@ -90,4 +95,35 @@ export async function postOnePlatform(
     url: videoRes.url || imageRes.url,
     error: errors.length > 0 ? errors.join(" | ") : undefined,
   };
+}
+
+/** Resolve the sheet's Account cell into a routing decision.
+ *
+ *  Returns an `error` (rather than falling back to a default) when the cell
+ *  holds something we don't recognize. Guessing here would publish to the
+ *  wrong Instagram account, and the Instagram API cannot delete posts — so an
+ *  unrecognized value must fail before anything goes out, not after.
+ *
+ *  A blank cell is not an error: it resolves to the default account, which
+ *  keeps every row written before this column existed working unchanged. */
+export function resolveAccountForRow(
+  rawAccount: string | undefined,
+  platforms: string[]
+): { account: InstagramAccountKey; error?: string } {
+  const resolved = resolveInstagramAccount(rawAccount);
+
+  if (resolved === null) {
+    const targetsInstagram = platforms.some((p) => resolvePlatform(p) === "instagram");
+    // Only a hard error when it would actually change where a post lands.
+    // A stray Account value on a mastodon-only row is harmless noise.
+    if (targetsInstagram) {
+      return {
+        account: DEFAULT_INSTAGRAM_ACCOUNT,
+        error: `Unknown Account "${String(rawAccount).trim()}". Use one of: ${INSTAGRAM_ACCOUNTS.join(", ")} (or leave blank for ${DEFAULT_INSTAGRAM_ACCOUNT}).`,
+      };
+    }
+    return { account: DEFAULT_INSTAGRAM_ACCOUNT };
+  }
+
+  return { account: resolved };
 }

@@ -27,6 +27,7 @@ export async function POST(req: NextRequest) {
     scheduledAt: body.scheduledAt || "",
     ready: body.ready ?? false,
     platforms: body.platforms || [],
+    account: body.account || "",
     posted: false,
   });
   return NextResponse.json(post);
