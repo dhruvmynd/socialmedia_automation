@@ -70,6 +70,82 @@ export async function GET(req: NextRequest) {
   // Facebook uses a permanent page token — no refresh needed
   results.facebook = "skipped (permanent page token)";
 
+  // ── LinkedIn ──────────────────────────────────────────────────────────────
+  // LinkedIn has no permanent token: access tokens cap at 60 days. If the app
+  // is approved for refresh tokens (365 days) we renew silently here. If not,
+  // the best we can do is surface the expiry *before* it lapses — the previous
+  // failure mode was a token dying unnoticed and every scheduled post failing
+  // silently for weeks.
+  const liRefresh = process.env.LINKEDIN_REFRESH_TOKEN;
+  const liClientId = process.env.LINKEDIN_CLIENT_ID;
+  const liClientSecret = process.env.LINKEDIN_CLIENT_SECRET;
+
+  if (liRefresh && liClientId && liClientSecret) {
+    try {
+      const body = new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: liRefresh,
+        client_id: liClientId,
+        client_secret: liClientSecret,
+      });
+      const resp = await fetch("https://www.linkedin.com/oauth/v2/accessToken", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        await updateVercelEnv(vercelToken, vercelProjectId, "LINKEDIN_ACCESS_TOKEN", data.access_token);
+        if (data.expires_in) {
+          const exp = new Date(Date.now() + data.expires_in * 1000).toISOString();
+          await updateVercelEnv(vercelToken, vercelProjectId, "LINKEDIN_TOKEN_EXPIRES_AT", exp);
+        }
+        // LinkedIn may hand back a rotated refresh token; persist it or the
+        // next renewal fails with the stale one.
+        if (data.refresh_token && data.refresh_token !== liRefresh) {
+          await updateVercelEnv(vercelToken, vercelProjectId, "LINKEDIN_REFRESH_TOKEN", data.refresh_token);
+        }
+        results.linkedin = "refreshed";
+      } else {
+        results.linkedin = `failed: ${await resp.text()}`;
+      }
+    } catch (e) {
+      results.linkedin = `error: ${e instanceof Error ? e.message : "unknown"}`;
+    }
+  } else {
+    // No refresh token — verify the current one still works and warn early.
+    const liToken = process.env.LINKEDIN_ACCESS_TOKEN;
+    if (!liToken) {
+      results.linkedin = "skipped (not configured)";
+    } else {
+      try {
+        const probe = await fetch("https://api.linkedin.com/v2/userinfo", {
+          headers: { Authorization: `Bearer ${liToken}` },
+        });
+        if (probe.ok) {
+          const expiresAt = process.env.LINKEDIN_TOKEN_EXPIRES_AT;
+          const daysLeft = expiresAt
+            ? Math.round((new Date(expiresAt).getTime() - Date.now()) / 86400000)
+            : null;
+          if (daysLeft !== null && daysLeft <= 14) {
+            results.linkedin = `ACTION NEEDED: token valid but expires in ${daysLeft} day(s). Re-run scripts/linkedin_auth.py.`;
+            console.error(`[refresh-tokens] LinkedIn token expires in ${daysLeft} day(s) — manual regeneration required.`);
+          } else {
+            results.linkedin = daysLeft !== null
+              ? `ok (manual token, ~${daysLeft} day(s) left)`
+              : "ok (manual token, expiry unknown — set LINKEDIN_TOKEN_EXPIRES_AT)";
+          }
+        } else {
+          const detail = await probe.text();
+          results.linkedin = `EXPIRED — re-run scripts/linkedin_auth.py (${probe.status}: ${detail})`;
+          console.error(`[refresh-tokens] LinkedIn token is dead: ${probe.status} ${detail}`);
+        }
+      } catch (e) {
+        results.linkedin = `error: ${e instanceof Error ? e.message : "unknown"}`;
+      }
+    }
+  }
+
   return NextResponse.json({ results });
 }
 

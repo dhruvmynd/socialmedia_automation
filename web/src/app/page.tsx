@@ -23,6 +23,9 @@ interface Platform {
   name: string;
   connected: boolean;
   instance?: string;
+  /** Live token check — undefined when not probed or the probe failed. */
+  valid?: boolean;
+  warning?: string;
 }
 
 const ALL_PLATFORMS = ["mastodon", "linkedin", "facebook", "instagram"];
@@ -202,27 +205,62 @@ export default function Home() {
   const pendingPosts = posts.filter((p) => !p.posted);
   const postedPosts = posts.filter((p) => p.posted);
 
+  const platformWarnings = platforms.filter((p) => p.connected && p.warning);
+
   return (
     <div className="min-h-screen bg-gray-950 p-6 max-w-5xl mx-auto">
+      {/* Token problems — a dead token otherwise looks "connected" while
+          every scheduled post fails silently. */}
+      {platformWarnings.length > 0 && (
+        <div className="mb-6 space-y-2">
+          {platformWarnings.map((p) => (
+            <div
+              key={p.id}
+              className={`text-sm rounded-lg px-4 py-3 border ${
+                p.valid === false
+                  ? "bg-red-950/40 border-red-900/50 text-red-300"
+                  : "bg-amber-950/40 border-amber-900/50 text-amber-300"
+              }`}
+            >
+              <span className="font-semibold">{p.name}:</span> {p.warning}
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Header */}
       <div className="mb-8">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-4">
             <h1 className="text-2xl font-bold text-white">Social Media Automation</h1>
             <div className="flex gap-1.5">
-              {platforms.map((p) => (
-                <span
-                  key={p.id}
-                  title={`${p.name} ${p.connected ? "Connected" : "Not connected"}`}
-                  className={`text-base p-1.5 rounded-full ${
-                    p.connected
-                      ? "text-green-400"
-                      : "text-gray-600"
-                  }`}
-                >
-                  {PLATFORM_ICONS[p.id] || p.name[0]}
-                </span>
-              ))}
+              {platforms.map((p) => {
+                // A configured-but-broken token is the dangerous state: it
+                // looks connected while every post silently fails.
+                const broken = p.connected && p.valid === false;
+                const warn = p.connected && p.valid !== false && !!p.warning;
+                return (
+                  <span
+                    key={p.id}
+                    title={
+                      p.warning
+                        ? `${p.name} — ${p.warning}`
+                        : `${p.name} ${p.connected ? "Connected" : "Not connected"}`
+                    }
+                    className={`text-base p-1.5 rounded-full ${
+                      broken
+                        ? "text-red-400"
+                        : warn
+                        ? "text-amber-400"
+                        : p.connected
+                        ? "text-green-400"
+                        : "text-gray-600"
+                    }`}
+                  >
+                    {PLATFORM_ICONS[p.id] || p.name[0]}
+                  </span>
+                );
+              })}
             </div>
           </div>
           <div className="flex gap-2">
